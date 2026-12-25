@@ -56,8 +56,9 @@ netlify deploy --prod
 1. User pastes a tweet URL (e.g., `https://x.com/user/status/12345`)
 2. Frontend calls the Netlify serverless function `/api/fetch`
 3. The function fetches media metadata from a third-party API
-4. Results are displayed with download buttons
-5. Clicking download opens the media URL in a new tab
+4. Results are displayed with download buttons (videos get a quality picker)
+5. Download fetches the file straight from twimg in the browser and saves it; if that fails it goes through `/.netlify/functions/download` (twimg hosts only), and finally opens the media in a new tab
+6. Extract Audio loads FFmpeg.wasm on first use and converts the smallest video variant to MP3 in the browser
 
 ## Project Structure
 
@@ -67,7 +68,8 @@ twitter-downloader/
 │   └── index.html          # Main UI (single-page app)
 ├── netlify/
 │   └── functions/
-│       └── fetch.js        # Serverless function for fetching tweet data
+│       ├── fetch.js        # Fetches tweet data from FxTwitter
+│       └── download.js     # Fallback media proxy (twimg hosts only)
 ├── netlify.toml            # Netlify routing & headers config
 ├── package.json
 └── README.md
@@ -75,8 +77,8 @@ twitter-downloader/
 
 ## Notes
 
-- **Backend dependency:** This project uses a public third-party API (`api.twitterfix.com`) for extracting tweet media. If the API changes or becomes unavailable, update `netlify/functions/fetch.js`.
-- **No direct download:** Browsers block `download` attribute on cross-origin URLs for security reasons. The UI opens media in a new tab and provides a **Copy Link** button so users can paste and save manually.
+- **Backend dependency:** This project uses the public FxTwitter API (`api.fxtwitter.com`) for extracting tweet media. If the API changes or becomes unavailable, update `netlify/functions/fetch.js`.
+- **Direct download:** twimg serves media with CORS headers, so the browser downloads the bytes itself and saves them with a proper filename (`x_<tweet id>.mp4`). Netlify functions cap responses at about 6 MB, so the proxy only handles small files and redirects larger ones.
 - **Rate limiting:** No rate limiting is implemented on the serverless function. For production use, add a throttle layer (e.g., Netlify's built-in rate limiting or a caching layer).
 - **Usage:** Use responsibly and respect X/Twitter's Terms of Service.
 

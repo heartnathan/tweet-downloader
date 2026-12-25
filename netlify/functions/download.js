@@ -1,64 +1,72 @@
-// Download proxy endpoint for direct media download
-// This bypasses CORS restrictions by fetching media server-side and streaming it to the client
+// Download proxy: fallback for when the browser cannot fetch media from twimg directly.
+// Only X/Twitter media hosts are allowed, so this cannot be used as an open proxy.
+// Netlify buffered functions cap responses at about 6 MB (4.5 MB before base64), so
+// large videos are served by a redirect to the source instead.
 
 const JSON_CORS = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': '*',
 };
 
+const ALLOWED_HOSTS = ['video.twimg.com', 'pbs.twimg.com', 'abs.twimg.com'];
+const MAX_INLINE_BYTES = 4 * 1024 * 1024;
+
+function json(statusCode, body) {
+  return { statusCode, headers: JSON_CORS, body: JSON.stringify(body) };
+}
+
 exports.handler = async (event) => {
-  const url = event.queryStringParameters?.url;
-  
-  if (!url) {
-    return {
-      statusCode: 400,
-      headers: JSON_CORS,
-      body: JSON.stringify({ error: 'URL parameter is required' }),
-    };
+  const raw = event.queryStringParameters?.url;
+  if (!raw) return json(400, { error: 'URL parameter is required' });
+
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return json(400, { error: 'Invalid URL' });
+  }
+  if (url.protocol !== 'https:' || !ALLOWED_HOSTS.includes(url.hostname)) {
+    return json(400, { error: 'Only X/Twitter media URLs are allowed' });
   }
 
   try {
-    // Fetch the media from the source URL
     const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'XGrab/1.0 (media downloader proxy)',
-      },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; XGrab/1.0)' },
+      redirect: 'follow',
     });
 
     if (!response.ok) {
-      return {
-        statusCode: response.status,
-        headers: JSON_CORS,
-        body: JSON.stringify({ error: `Failed to fetch media: ${response.status}` }),
-      };
+      return json(response.status, { error: `Failed to fetch media: ${response.status}` });
     }
 
-    // Get content type and content length
     const contentType = response.headers.get('content-type') || 'application/octet-stream';
-    const contentLength = response.headers.get('content-length');
-    const contentTypeForDownload = contentType.includes('image') ? contentType : 'application/octet-stream';
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > MAX_INLINE_BYTES) {
+      response.body?.cancel();
+      return { statusCode: 302, headers: { Location: url.toString(), 'Access-Control-Allow-Origin': '*' }, body: '' };
+    }
 
-    // Read the body as array buffer
-    const buffer = await response.arrayBuffer();
-    
-    // Return with appropriate headers for download
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > MAX_INLINE_BYTES) {
+      return { statusCode: 302, headers: { Location: url.toString(), 'Access-Control-Allow-Origin': '*' }, body: '' };
+    }
+
+    const ext = (url.pathname.match(/\.([a-z0-9]{2,4})$/i) || [])[1]
+      || (contentType.includes('image') ? 'jpg' : contentType.includes('video') ? 'mp4' : 'bin');
+
     return {
       statusCode: 200,
       headers: {
-        'Content-Type': contentTypeForDownload,
-        'Content-Length': contentLength || buffer.byteLength.toString(),
-        'Content-Disposition': `attachment; filename="media.${contentType.includes('image') ? 'jpg' : contentType.includes('video') ? 'mp4' : contentType.includes('audio') ? 'mp3' : 'bin'}"`,
+        'Content-Type': contentType,
+        'Content-Length': String(buffer.byteLength),
+        'Content-Disposition': `attachment; filename="media.${ext}"`,
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'public, max-age=3600',
       },
-      body: Buffer.from(buffer).toString('base64'),
+      body: buffer.toString('base64'),
       isBase64Encoded: true,
     };
   } catch (error) {
-    return {
-      statusCode: 500,
-      headers: JSON_CORS,
-      body: JSON.stringify({ error: 'Download failed', details: error.message }),
-    };
+    return json(502, { error: 'Download failed', details: error.message });
   }
 };
